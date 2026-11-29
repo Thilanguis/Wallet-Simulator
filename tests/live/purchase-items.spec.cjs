@@ -60,6 +60,7 @@ for (const width of [1440, 393])
     await page.waitForTimeout(300);
     await page.screenshot({path:'.local/purchase-editor-'+width+'.png'});
     await page.locator('.purchase-items-editor [data-close]').click();
+    await purchase.getByRole('button', { name: /2 produtos · 2 pessoas/ }).click();
     await page.locator('[data-note-ids=buy] [data-cad-item]').first().click();
     await expect(page.locator('.finance-cad-explanation')).toContainText('Anel');
     await expect(page.locator('.finance-cad-explanation')).toContainText('25,00');

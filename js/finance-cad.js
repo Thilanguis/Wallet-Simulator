@@ -28,6 +28,35 @@ window.FinanceCad = (() => {
     if (saved && saved.basisAmount === entry.amount && (saved.kind === 'original' || (saved.methodVersion === 2 && saved.entryDate === entry.date))) return saved;
     return original(entry);
   }
+  function allocateByPerson(entry, parts, items, roster) {
+    if (!entry.amount) return parts.map(() => ({ cad: 0, estimated: false }));
+    const reference = record(entry);
+    if (!reference) return parts.map(part => ({ cad: part.amount ? null : 0, estimated: false }));
+    if (items?.length && items.every(item => Number.isSafeInteger(item.cadAmount) && item.cadAmount >= 0) &&
+        items.reduce((sum, item) => sum + item.cadAmount, 0) === reference.amount) {
+      const amounts = new Map();
+      for (const item of items) {
+        const person = FinancePeople.canonical(item.person, roster);
+        const total = amounts.get(person) || { cad: 0, estimated: false };
+        total.cad += item.cadAmount;
+        total.estimated ||= Boolean(item.cadEstimated);
+        amounts.set(person, total);
+      }
+      return parts.map(part => amounts.get(part.person));
+    }
+    const denominator = BigInt(entry.amount);
+    const cents = BigInt(reference.amount);
+    const estimated = reference.kind !== 'original' || parts.filter(part => part.amount > 0).length > 1;
+    let cumulative = 0n;
+    let allocated = 0n;
+    return parts.map(part => {
+      cumulative += BigInt(part.amount);
+      const rounded = (cents * cumulative + denominator / 2n) / denominator;
+      const cad = Number(rounded - allocated);
+      allocated = rounded;
+      return { cad, estimated: estimated && cad > 0 };
+    });
+  }
   function label(entry) {
     if (!enabled || !usable(entry)) return '';
     const reference = record(entry);
@@ -245,5 +274,5 @@ window.FinanceCad = (() => {
     if (ref.kind === 'original') return 'Valor original: ' + F.format(ref.amount, 'CAD') + '\nOrigem: ' + (ref.source === 'wishlist' ? 'Lista de desejos' : ref.source === 'purchase-items' ? 'Itens da compra' : 'Informado no cadastro') + '\nRegistrado em reais: ' + F.format(entry.amount) + '\nO valor em CAD foi registrado com a compra; não é uma estimativa pela cotação atual.';
     return 'Valor estimado: ' + F.format(ref.amount, 'CAD') + '\nValor em reais: ' + F.format(entry.amount) + '\nCotação: 1 CAD = R$ ' + ref.rate.toLocaleString('pt-BR', {maximumFractionDigits:6}) + '\nFonte: ' + (ref.source || 'Não informada') + '\nData da cotação: ' + date(ref.rateDate) + '\nData de referência do gasto: ' + date(ref.referenceDate) + (ref.method === 'interpolated' ? ' (interpolada entre lançamentos)' : ref.inferredFrom ? ' (estimada por lançamentos próximos)' : '') + (ref.annualYear ? '\nFoi usada a média anual de ' + ref.annualYear + '.' : '');
   }
-  return { details, label, totalLabel, prepare, dateFor, original, fromWishes, referenceFor, convertPair, isEnabled:()=>enabled };
+  return { details, label, totalLabel, allocateByPerson, prepare, dateFor, original, fromWishes, referenceFor, convertPair, isEnabled:()=>enabled };
 })();

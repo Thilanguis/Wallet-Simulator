@@ -135,6 +135,14 @@ test('registers one expense per store with people, contributions and independent
   const showBought = page.getByRole('checkbox', { name: 'Mostrar comprados' });
   await expect(stores.locator('option')).toHaveText(['Todas as lojas', 'Shein', 'Loja <teste>']);
   await expect(page.locator('.wish-store-group').filter({ hasText: 'Shein' }).first()).toContainText('Colar');
+  await all.check();
+  await expect(page.locator('#wishSelectionCount')).toHaveText('6 produtos · 2 lojas');
+  const peopleSummary = page.locator('#wishSelectionPeople li');
+  await expect(peopleSummary.first()).toBeVisible();
+  await expect(peopleSummary).toHaveText([/Luana.*120,00/, /Ana.*CAD 45,00.*180,00/, /Bruna.*30,00/]);
+  await page.locator('#wishSelectionCount').click();
+  await all.uncheck();
+  await expect(page.locator('#wishSelectionDetails')).toBeHidden();
   await ana.check();
   await stores.selectOption({ label: 'Shein' });
   await expect(page.locator('.wish-row')).toHaveCount(2);
@@ -221,6 +229,11 @@ test('registers one expense per store with people, contributions and independent
   await expect(heading.locator('.note-entry-title')).toContainText('Shein');
   await expect(heading.locator('.note-entry-amount')).toHaveText(/R\$\s*150,00/);
   await expect(heading.locator('.note-dates time')).toHaveText('18/01/2026');
+  const disclosure = heading.getByRole('button', { name: /Shein.*2 produtos · 2 pessoas/ });
+  await expect(purchase.locator('.note-purchase-breakdown')).toBeHidden();
+  await disclosure.press('Enter');
+  await expect(disclosure).toHaveAttribute('aria-expanded', 'true');
+  await expect(purchase.locator('.note-purchase-breakdown')).toBeVisible();
   await expect(purchase.locator('.note-purchase-person-heading')).toHaveText([/Luana\s*R\$\s*120,00/, /Bruna\s*R\$\s*30,00/]);
   await expect(purchase.locator('.note-purchase-person li')).toHaveText([/Colar ×2.*120,00/, /Anel.*30,00/]);
   await expect(purchase.locator('.note-purchase-shop')).toHaveCount(0);

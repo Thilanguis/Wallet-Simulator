@@ -71,32 +71,54 @@
     return lines.join('\n');
   }
   function timeline(entries) {
-    const active = entries.filter(entry => !['cancelled', 'refunded'].includes(entry.status));
-    const dated = active.filter(entry => entry.date).sort((a, b) => a.date.localeCompare(b.date));
-    const periods = [];
-    let period;
-    let windowStart;
-    for (const entry of dated) {
-      const day = Date.parse(entry.date) / 86400000;
-      // Count the start date as the first of the six calendar days.
-      if (!period || day - windowStart >= 6) {
-        period = { start: entry.date, end: entry.date, items: [] };
-        periods.push(period);
-        windowStart = day;
+    const byMonth = new Map();
+    let undated = 0;
+    for (const entry of entries) {
+      if (['cancelled', 'refunded'].includes(entry.status)) continue;
+      if (!entry.date) {
+        undated++;
+        continue;
       }
-      period.end = entry.date;
-      period.items.push(entry);
+      const month = entry.date.slice(0, 7);
+      if (!byMonth.has(month)) byMonth.set(month, []);
+      byMonth.get(month).push(entry);
     }
-    return {
-      periods: periods.reverse().map(({ start, end, items }) => ({
-        start,
-        end,
-        items: items.sort((a, b) => b.date.localeCompare(a.date)),
-        days: new Set(items.map((entry) => entry.date)).size,
-        totals: F.totals(items),
-      })),
-      undated: active.length - dated.length,
-    };
+    const months = [...byMonth.keys()].sort().reverse().map((month) => {
+      const items = byMonth.get(month).sort((a, b) => b.date.localeCompare(a.date));
+      return { month, items, days: new Set(items.map(entry => entry.date)).size, totals: F.totals(items) };
+    });
+    return { months, undated };
   }
-  return { calculate, sections, rowText, parts, money, text, timeline };
+  function timelinePeaks(items) {
+    const dates = new Map();
+    for (const entry of items) {
+      const day = Number(entry.date.slice(8));
+      if (!dates.has(day)) dates.set(day, { date: entry.date, count: 0, amount: 0 });
+      const totals = dates.get(day);
+      totals.count++;
+      if (entry.currency === 'BRL') totals.amount += entry.amount;
+    }
+    function best(length, metric) {
+      let peak;
+      for (const [day, first] of dates) {
+        let count = 0, amount = 0, end = first.date;
+        for (let next = day; next < day + length; next++) {
+          const daily = dates.get(next);
+          if (!daily) continue;
+          count += daily.count;
+          amount += daily.amount;
+          end = daily.date;
+        }
+        if (count < 2 || (metric === 'amount' && amount <= 0)) continue;
+        const candidate = { start: first.date, end, count, amount, span: Number(end.slice(8)) - day };
+        if (!peak || candidate[metric] > peak[metric] ||
+            (candidate[metric] === peak[metric] && (candidate.span < peak.span || (candidate.span === peak.span && candidate.end > peak.end)))) {
+          peak = candidate;
+        }
+      }
+      return peak;
+    }
+    return { count: best(3, 'count'), amount: best(7, 'amount') };
+  }
+  return { calculate, sections, rowText, parts, money, text, timeline, timelinePeaks };
 });

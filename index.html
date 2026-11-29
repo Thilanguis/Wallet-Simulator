@@ -517,10 +517,14 @@
       <section id="wishlistPanel" class="app-panel section" hidden>
         <div class="list-title-row">
           <h2>Lista de Desejos</h2>
-          <div class="list-top-total" aria-hidden="true">
-            <span id="wishTotalLabel">Seleção · estimativa</span>
-            <span id="wishOriginalTotal">CAD 0,00</span>
-            <output id="wishTotal">≈ R$ 0,00</output>
+          <div class="list-top-total">
+            <span id="wishTotalLabel" aria-hidden="true">Seleção · estimativa</span>
+            <span id="wishOriginalTotal" aria-hidden="true">CAD 0,00</span>
+            <output id="wishTotal" aria-hidden="true">≈ R$ 0,00</output>
+            <details id="wishSelectionDetails" hidden open>
+              <summary id="wishSelectionCount"></summary>
+              <ul id="wishSelectionPeople" aria-label="Estimativa por pessoa"></ul>
+            </details>
           </div>
           <span id="wishTotalStatus" role="status" aria-atomic="true">Seleção · estimativa: CAD 0,00 · aproximadamente R$ 0,00</span>
         </div>

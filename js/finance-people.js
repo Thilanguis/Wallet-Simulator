@@ -59,13 +59,26 @@
       remainder = entry.amount % unique.length;
     return unique.map((person, i) => ({ person, amount: each + (i < remainder ? 1 : 0) }));
   }
-  function totals(entries, roster = [], readItems = (entry) => entry.purchaseItems) {
-    const people = new Map([['Luana', 0]]);
+  function totals(entries, roster = [], readItems = (entry) => entry.purchaseItems, cadFor) {
+    const empty = person => ({ person, amount: 0, ...(cadFor ? { cad: 0, estimated: false } : {}) });
+    const people = new Map([['Luana', empty('Luana')]]);
     for (const e of entries) {
       if (e.currency !== 'BRL' || ['cancelled', 'refunded'].includes(e.status)) continue;
-      for (const p of allocation(e, roster, readItems(e))) people.set(p.person, (people.get(p.person) || 0) + p.amount);
+      const items = readItems(e);
+      const parts = allocation(e, roster, items);
+      const values = cadFor?.(e, parts, items, roster);
+      parts.forEach(({ person, amount }, index) => {
+        const total = people.get(person) || empty(person);
+        total.amount += amount;
+        if (values) {
+          const { cad, estimated } = values[index];
+          total.cad = total.cad === null || cad === null ? null : total.cad + cad;
+          total.estimated ||= estimated;
+        }
+        people.set(person, total);
+      });
     }
-    return [...people].map(([person, amount]) => ({ person, amount })).sort((a, b) => (a.person === 'Luana' ? -1 : b.person === 'Luana' ? 1 : b.amount - a.amount || a.person.localeCompare(b.person)));
+    return [...people.values()].sort((a, b) => (a.person === 'Luana' ? -1 : b.person === 'Luana' ? 1 : b.amount - a.amount || a.person.localeCompare(b.person)));
   }
   return { canonical, identity, names, allocation, totals };
 });

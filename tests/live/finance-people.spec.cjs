@@ -163,3 +163,43 @@ test('totals and filters follow new recipients in existing purchase details', as
   await expect(page.locator('#financeSearchResults')).toContainText('60,00');
   expect(await page.evaluate(() => WalletStore.finance())).toEqual(before);
 });
+
+test('CAD toggle shows exact and apportioned subtotals beside BRL without hiding incomplete amounts', async ({ page }) => {
+  await page.setViewportSize({ width: 393, height: 850 });
+  await page.route('https://api.frankfurter.dev/v2/rates?**', route => route.fulfill({ json: [] }));
+  await page.goto('/');
+  await expect(page.locator('#cloudStatusText')).toHaveText('Salvo no Firebase');
+  await page.evaluate(() => {
+    const common = { category: 'Lista de Compras', status: 'paid', date: '2026-11-14', currency: 'BRL' };
+    const original = (amount, basisAmount) => ({ kind: 'original', source: 'manual', methodVersion: 2, amount, basisAmount });
+    const entries = [
+      { id: 'split', description: 'Valor dividido', amount: 10001, cadReference: original(2501, 10001), personAllocations: [{ person: 'Ana', amount: 3333 }] },
+      { id: 'items', description: 'Compra por item', amount: 10000, cadReference: original(2500, 10000), purchaseItems: [
+        { id: 'item-one', title: 'Item 1', person: 'Ana', quantity: 1, amount: 8000, cadAmount: 1000 },
+        { id: 'item-two', title: 'Item 2', person: 'Bruna', quantity: 1, amount: 2000, cadAmount: 1500 },
+      ] },
+      { id: 'missing', description: 'Compra sem cotação', amount: 800, personAllocations: [{ person: 'Lívia', amount: 800 }] },
+    ];
+    FinanceUI.save(entries.reduce((state, entry) => Finance.update(state, { type: 'add', entry: { ...common, ...entry } }), Finance.empty()));
+  });
+  await page.locator('[data-panel=financePanel]').click();
+  await page.locator('#financePeopleToggle').click();
+  const breakdown = page.locator('#financePeopleTotals');
+  const cadFor = name => breakdown.locator('.finance-person-total').filter({ has: page.getByText(name, { exact: true }) }).locator('.finance-person-cad');
+  await expect(breakdown.locator('.finance-person-cad')).toHaveCount(0);
+  await page.locator('#financeShowCad').check();
+  await expect(cadFor('Luana')).toHaveText(/≈ CAD\s*16,68/);
+  await expect(cadFor('Ana')).toHaveText(/≈ CAD\s*18,33/);
+  await expect(cadFor('Bruna')).toHaveText(/^CAD\s*15,00$/);
+  await expect(cadFor('Lívia')).toHaveText('CAD indisponível');
+  await expect(breakdown.locator('.finance-friends-total')).toContainText('CAD indisponível');
+  await expect(breakdown.locator('.finance-friends-total strong')).toContainText('141,33');
+  await page.evaluate(() => FinanceUI.save(Finance.update(WalletStore.finance(), { type: 'edit', id: 'missing', patch: {
+    cadReference: { kind: 'original', source: 'manual', methodVersion: 2, amount: 200, basisAmount: 800 },
+  } })));
+  await expect(breakdown.locator('.finance-friends-total .finance-person-cad')).toContainText('35,33');
+  await expect(page.locator('#financeCadTotal')).toContainText('52,01');
+  await page.locator('#financeShowCad').uncheck();
+  await expect(breakdown.locator('.finance-person-cad')).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});

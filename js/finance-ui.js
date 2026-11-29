@@ -180,10 +180,13 @@ document.addEventListener('DOMContentLoaded', () => {
     });
     return ` <span class="note-dates">${labels.join(' · ')}</span>`;
   }
+  const openPurchaseDetails = new Set();
+  const purchaseCount = (products, people) => products + (products === 1 ? ' produto' : ' produtos') + ' · ' + people + (people === 1 ? ' pessoa' : ' pessoas');
   function purchaseBreakdown(entry) {
     if (entry.purchaseItems || entry.source === 'wishlist') {
       try {
-        const items = PurchaseItems.read(entry, storedWishes(), F, peopleRoster());
+        const roster = peopleRoster();
+        const items = PurchaseItems.read(entry, storedWishes(), F, roster);
         const stores = PurchaseItems.byStore(items);
         const cad = p => !FinanceCad.isEnabled() ? '' : '<button type="button" class="note-cad note-cad-detail" data-cad-entry="'+esc(entry.id)+'" data-cad-item="'+esc(p.id)+'" aria-label="Ver detalhes do valor em CAD">'+(p.cadAmount==null?'CAD —':(p.cadEstimated?'≈ ':'')+('CAD '+(p.cadAmount/100).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})))+'</button> ';
         const product = (p) => '<li><span>' + esc(p.title) + (p.quantity > 1 ? ' ×' + p.quantity : '') +
@@ -192,7 +195,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const people = (parts) => {
           const groups = new Map();
           for (const item of parts) {
-            const person = FinancePeople.canonical(item.person, peopleRoster());
+            const person = FinancePeople.canonical(item.person, roster);
             if (!groups.has(person)) groups.set(person, []);
             groups.get(person).push(item);
           }
@@ -211,6 +214,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const store = entry.source === 'wishlist' && stores.length === 1 ? stores[0].name : '';
         return {
           store: store || entry.store || '',
+          summary: items.length > 1 ? purchaseCount(items.length, new Set(items.map(item => FinancePeople.canonical(item.person, roster))).size) : '',
           html: '<div class="note-purchase-breakdown">' + html + payment + '</div>' +
             (entry.purchaseOriginalNote ? '<span class="note-entry-observation">' + esc(entry.purchaseOriginalNote) + '</span>' : ''),
         };
@@ -269,16 +273,29 @@ document.addEventListener('DOMContentLoaded', () => {
       ${productsByStore(items)}</div>`,
     ).join('');
     const payment = footer ? `<div class="note-purchase-payment"><span>Contribuições · ${esc(footer[1])}</span><strong>Pago pela Dominadora · ${esc(footer[2])}</strong></div>` : '';
-    return { store, html: `<div class="note-purchase-breakdown">${people}${payment}</div>` };
+    const count = groups.reduce((sum, group) => sum + group.items.length, 0);
+    const roster = peopleRoster();
+    const summary = count > 1 ? purchaseCount(count, new Set(groups.map(group => FinancePeople.canonical(group.name, roster))).size) : '';
+    return { store, summary, html: `<div class="note-purchase-breakdown">${people}${payment}</div>` };
   }
   function notebookEntryHTML(row, shopping, breakdown) {
     const date = notebookDates(row.entries);
     if (row.noteOnly) return row.entries.map(entry => FinanceCad.label(entry)).join('') + esc(row.note) + date;
     const { description, amount, note } = FinanceList.parts(breakdown?.store ? { ...row, label: breakdown.store } : row, shopping);
-    const title = description ? `<strong class="note-entry-title">${esc(description)}</strong> ` : '';
+    const entryId = row.entries[0].id;
+    const controlId = 'purchase-detail-' + entryId;
+    const open = openPurchaseDetails.has(entryId);
+    const title = breakdown?.summary
+      ? `<button type="button" class="note-purchase-toggle" data-purchase-toggle aria-expanded="${open}" aria-controls="${esc(controlId)}">
+          <strong class="note-entry-title">${esc(description || row.entries[0].description)}</strong>
+          <span class="note-purchase-meta">${esc(breakdown.summary)}</span>
+        </button>`
+      : description ? `<strong class="note-entry-title">${esc(description)}</strong> ` : '';
     const observation = note && !breakdown ? `<span class="note-entry-observation">${esc(note)}</span>` : '';
     const headingClass = breakdown ? 'note-entry-heading note-entry-featured' : 'note-entry-heading';
-    return `<span class="${headingClass}">${title}<strong class="note-entry-amount">${row.entries.map(entry => FinanceCad.label(entry)).join('')}${esc(amount)}</strong>${date}</span>${observation}${breakdown?.html || ''}`;
+    const detail = breakdown?.summary
+      ? `<div id="${esc(controlId)}" ${open ? '' : 'hidden'}>${breakdown.html}</div>` : breakdown?.html || '';
+    return `<span class="${headingClass}">${title}<strong class="note-entry-amount">${row.entries.map(entry => FinanceCad.label(entry)).join('')}${esc(amount)}</strong>${date}</span>${observation}${detail}`;
   }
   function notebookHTML(listEntries, editable = false, filtering = false) {
     if (filtering && !listEntries.length) return '';
@@ -350,59 +367,112 @@ document.addEventListener('DOMContentLoaded', () => {
     );
   }
   const timeline = $('financeTimeline');
-  const dayNumber = (date) => Date.parse(date) / 86400000;
+  const monthFormat = new Intl.DateTimeFormat('pt-BR', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+  const monthLabel = (month) => monthFormat.format(new Date(month + '-01T00:00:00Z'));
+  const monthNumber = (month) => Number(month.slice(0, 4)) * 12 + Number(month.slice(5)) - 1;
   const shortDate = (date) => date.slice(5).split('-').reverse().join('/');
-  const fullDate = (date) => date.split('-').reverse().join('/');
-  const periodLabel = ({ start, end }) => start === end ? fullDate(start) : fullDate(start) + ' a ' + fullDate(end);
-  let selectedTimelinePeriod;
+  const periodLabel = ({ start, end }) => start === end ? shortDate(start) : shortDate(start) + ' a ' + shortDate(end);
+  const entryCount = (count) => count + (count === 1 ? ' lançamento' : ' lançamentos');
+  const friendCount = (count) => count + (count === 1 ? ' amiga' : ' amigas');
+  const participationPercent = new Intl.NumberFormat('pt-BR', { style: 'percent', maximumFractionDigits: 1 });
+  const summaryAmounts = (totals) => [totals.total || !totals.foreign.USD ? F.format(totals.total) : '', totals.foreign.USD ? F.format(totals.foreign.USD, 'USD') : ''].filter(Boolean).join(' + ');
+  let selectedTimelineMonth;
   let timelineMetric = 'count';
   function renderTimeline() {
     const content = $('financeTimelineContent');
-    const { periods, undated } = FinanceList.timeline(state.entries);
+    const { months, undated } = FinanceList.timeline(state.entries);
     const notes = undated ? `<p class="hint">${undated} lançamento(s) sem data ficam fora da linha do tempo.</p>` : '';
-    if (!periods.length) {
+    if (!months.length) {
       content.innerHTML = '<p class="hint">Nenhum gasto com data registrada.</p>' + notes;
       return;
     }
+    const roster = peopleRoster();
+    const wishes = storedWishes();
+    const peopleByEntry = new Map();
+    const participation = new Map();
+    for (const { month, items } of months) {
+      const friends = new Set();
+      let count = 0;
+      for (const entry of items) {
+        const products = purchaseItemsFor(entry, roster, wishes);
+        const people = new Map();
+        for (const { person, amount } of FinancePeople.allocation(entry, roster, products)) {
+          if (amount > 0 || products?.length) people.set(person, (people.get(person) || 0) + amount);
+        }
+        const names = [...people.keys()].filter(person => person !== 'Luana');
+        if (!names.length) continue;
+        peopleByEntry.set(entry.id, people);
+        count++;
+        names.forEach(name => friends.add(name));
+      }
+      participation.set(month, { friends: friends.size, count });
+    }
     const byValue = timelineMetric === 'value';
     const measure = ({ items, totals }) => byValue ? totals.total : items.length;
-    const peak = Math.max(1, ...periods.map(measure));
+    const currentMonth = monthNumber(today().slice(0, 7));
+    const recent = months.filter(({ month }) => {
+      const index = monthNumber(month);
+      return index >= currentMonth - 6 && index < currentMonth;
+    });
+    const average = recent.length ? recent.reduce((sum, month) => sum + measure(month), 0) / 6 : null;
+    const peak = Math.max(1, average || 0, ...months.map(measure));
     const scaleMoney = new Intl.NumberFormat('pt-BR', { notation: 'compact', maximumFractionDigits: 1 });
     const scale = (value) => byValue ? 'R$ ' + scaleMoney.format(value / 100) : value;
-    const ordered = [...periods].reverse();
-    const first = dayNumber(ordered[0].start);
-    const last = dayNumber(ordered.at(-1).start);
+    const ordered = [...months].reverse();
+    const first = monthNumber(ordered[0].month);
+    const last = monthNumber(ordered.at(-1).month);
     const x = (number) => first === last ? 50 : (number - first) / (last - first) * 100;
     const y = (count) => 100 - count / peak * 100;
     const coordinates = [];
     for (const [index, row] of ordered.entries()) {
-      const number = dayNumber(row.start);
-      const previous = index ? dayNumber(ordered[index - 1].end) : number;
-      if (number - previous >= 6) {
-        coordinates.push(`${x(previous + 1)},100`, `${x(number - 1)},100`);
+      const number = monthNumber(row.month);
+      const previous = index ? monthNumber(ordered[index - 1].month) : number;
+      if (number - previous > 1) {
+        coordinates.push(`${x(previous + 1)},100`);
+        if (number - previous > 2) coordinates.push(`${x(number - 1)},100`);
       }
       coordinates.push(`${x(number)},${y(measure(row))}`);
     }
     const dots = ordered.map((row) => {
-      const { start, items, totals } = row;
-      const count = items.length + (items.length === 1 ? ' lançamento' : ' lançamentos');
-      const pointLabel = esc(periodLabel(row) + ' · ' + (byValue ? F.format(totals.total) : count));
-      return `<button type="button" class="timeline-dot" data-period="${esc(start)}"
-        style="--period-x:${x(dayNumber(start))}%;--period-y:${y(measure(row))}%"
+      const { month, items, totals } = row;
+      const friends = participation.get(month).friends;
+      const pointLabel = esc([monthLabel(month), byValue ? F.format(totals.total) : entryCount(items.length), friendCount(friends)].join(' · '));
+      return `<button type="button" class="timeline-dot${friends ? ' has-friends' : ''}" data-month="${esc(month)}"
+        style="--period-x:${x(monthNumber(month))}%;--period-y:${y(measure(row))}%"
         aria-label="${pointLabel}" title="${pointLabel}" aria-pressed="false"></button>`;
     }).join('');
-    const axisDays = [first];
+    const maxFriends = Math.max(0, ...[...participation.values()].map(({ friends }) => friends));
+    const friendBars = ordered.flatMap(({ month }) => {
+      const { friends } = participation.get(month);
+      if (!friends) return [];
+      return `<span class="timeline-friends-bar" data-friends-month="${esc(month)}"
+        style="--period-x:${x(monthNumber(month))}%;--friends-height:${friends / maxFriends * 100}%"
+        title="${esc(monthLabel(month) + ' · ' + friendCount(friends))}"></span>`;
+    }).join('');
+    const axisMonths = [first];
     if (last > first) {
       const step = Math.max(1, Math.ceil((last - first) / 3));
-      for (let number = first + step; number <= last - step; number += step) axisDays.push(number);
-      axisDays.push(last);
+      for (let number = first + step; number <= last - step; number += step) axisMonths.push(number);
+      axisMonths.push(last);
     }
-    const ticks = axisDays.map((number) => {
-      const date = new Date(number * 86400000).toISOString().slice(0, 10);
-      return `<span style="--period-x:${x(number)}%" title="${fullDate(date)}">${shortDate(date)}/${date.slice(2, 4)}</span>`;
+    const ticks = axisMonths.map((number) => {
+      const year = Math.floor(number / 12);
+      const month = String(number % 12 + 1).padStart(2, '0');
+      return `<span style="--period-x:${x(number)}%">${month}/${year}</span>`;
     }).join('');
+    const options = new Map();
+    for (const { month } of months) {
+      const year = month.slice(0, 4);
+      if (!options.has(year)) options.set(year, []);
+      options.get(year).push(`<option value="${esc(month)}">${esc(monthLabel(month))}</option>`);
+    }
     const series = coordinates.join(' ');
-    content.innerHTML = `<div class="timeline-chart-header"><p class="hint">${byValue ? 'Total em reais por período de até 6 dias' : 'Lançamentos por período de até 6 dias'}</p>
+    const averageY = average === null ? null : y(average);
+    const averageLabel = average === null ? '' : byValue
+      ? F.format(Math.round(average))
+      : new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 1 }).format(average) + ' lançamentos';
+    const chartLabel = byValue ? 'Total em reais por mês' : 'Lançamentos por mês';
+    content.innerHTML = `<div class="timeline-chart-header"><p class="hint">${chartLabel}</p>
       <div class="timeline-metrics" role="group" aria-label="Métrica do gráfico">
         <button type="button" data-metric="count" aria-pressed="${!byValue}">Frequência</button>
         <button type="button" data-metric="value" aria-pressed="${byValue}">Gastos em R$</button>
@@ -412,29 +482,66 @@ document.addEventListener('DOMContentLoaded', () => {
         <defs><linearGradient id="financeTimelineFill" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#d0ad67" stop-opacity=".26"/><stop offset="1" stop-color="#d0ad67" stop-opacity="0"/></linearGradient></defs>
         <path class="timeline-grid" d="M0 0H100 M0 50H100 M0 100H100"/>
         <polygon fill="url(#financeTimelineFill)" points="${x(first)},100 ${series} ${x(last)},100"/>
+        ${averageY === null ? '' : `<rect class="timeline-average-band" x="0" y="${Math.max(0, Math.min(96, averageY - 2))}" width="100" height="4"/>
+        <line class="timeline-average-line" x1="0" x2="100" y1="${averageY}" y2="${averageY}"/>`}
         <polyline class="timeline-line" points="${series}"/>
         <line class="timeline-cursor" x1="0" x2="0" y1="0" y2="100"/>
       </svg>${dots}</div></div>
+      ${friendBars ? `<div class="timeline-friends-strip" aria-hidden="true">${friendBars}</div>` : ''}
       <div class="timeline-range">${ticks}</div>
-      <div class="timeline-selection"><label for="financeTimelinePeriod">Período em detalhe</label><select id="financeTimelinePeriod">
-        ${periods.map((row) => `<option value="${esc(row.start)}">${esc(periodLabel(row))}</option>`).join('')}
-      </select></div><div id="financeTimelinePeriodDetails" class="timeline-period" aria-live="polite"></div>${notes}`;
-    const picker = $('financeTimelinePeriod');
-    function selectPeriod(start) {
-      const row = periods.find((period) => period.start === start);
-      const { items, days, totals } = row;
-      selectedTimelinePeriod = start;
-      picker.value = start;
-      const position = x(dayNumber(start));
+      ${friendBars ? '<p class="timeline-friends-key">Amigas por mês <span id="financeTimelineFriends"></span></p>' : ''}
+      ${averageLabel ? '<p class="timeline-average-label">Média dos últimos 6 meses completos · ' + averageLabel + '</p>' : ''}
+      <div class="timeline-selection"><label for="financeTimelineMonth">Mês em detalhe</label><select id="financeTimelineMonth">
+        ${[...options].map(([year, choices]) => `<optgroup label="${esc(year)}">${choices.join('')}</optgroup>`).join('')}
+      </select></div><div id="financeTimelineMonthDetails" class="timeline-period" aria-live="polite"></div>${notes}`;
+    const picker = $('financeTimelineMonth');
+    const details = $('financeTimelineMonthDetails');
+    function selectMonth(month) {
+      const { items, days, totals } = months.find((row) => row.month === month);
+      selectedTimelineMonth = month;
+      picker.value = month;
+      const position = x(monthNumber(month));
       const cursor = content.querySelector('.timeline-cursor');
       cursor.setAttribute('x1', position);
       cursor.setAttribute('x2', position);
-      content.querySelectorAll('.timeline-dot').forEach((dot) => dot.setAttribute('aria-pressed', String(dot.dataset.period === start)));
-      const amounts = [totals.total ? F.format(totals.total) : '', totals.foreign.USD ? F.format(totals.foreign.USD, 'USD') : ''].filter(Boolean).join(' + ');
-      const entries = items.map((entry) => `<li><time datetime="${esc(entry.date)}">${esc(shortDate(entry.date))}</time><span>${esc(entry.description)} <small>${esc(entry.category)}</small></span><strong>${F.format(entry.amount, entry.currency)}</strong></li>`).join('');
-      $('financeTimelinePeriodDetails').innerHTML = `<p class="timeline-period-summary"><span>${items.length} ${items.length === 1 ? 'lançamento' : 'lançamentos'} · ${days} ${days === 1 ? 'data' : 'datas'} · ${esc(periodLabel(row))}</span><strong>${amounts}</strong></p><ul>${entries}</ul>`;
+      content.querySelectorAll('.timeline-dot').forEach((dot) => dot.setAttribute('aria-pressed', String(dot.dataset.month === month)));
+
+      const { friends, count } = participation.get(month);
+      content.querySelectorAll('.timeline-friends-bar').forEach(bar => bar.classList.toggle('is-selected', bar.dataset.friendsMonth === month));
+      const friendsKey = $('financeTimelineFriends');
+      if (friendsKey) friendsKey.textContent = friendCount(friends);
+      const peaks = FinanceList.timelinePeaks(items);
+      const highlights = [
+        { key: 'count', title: 'Mais lançamentos em até 3 dias', peak: peaks.count },
+        { key: 'amount', title: 'Maior gasto em até 7 dias', peak: peaks.amount },
+      ].filter(({ peak }) => peak);
+      const legend = highlights.map(({ key, title, peak }) => `
+        <div class="timeline-peak" data-peak="${key}">
+          <span><span class="timeline-key" data-peak="${key}" aria-hidden="true"></span>${title}</span>
+          <strong>${key === 'count' ? entryCount(peak.count) : F.format(peak.amount)}</strong>
+          <span>${periodLabel(peak)} · ${peak.span + 1} ${peak.span ? 'dias' : 'dia'}</span>
+          <span>${new Intl.NumberFormat('pt-BR', { style: 'percent' }).format(key === 'count' ? peak.count / items.length : peak.amount / totals.total)}
+            ${key === 'count' ? 'dos lançamentos do mês' : 'dos gastos em reais do mês'}</span>
+        </div>`).join('');
+      const rows = items.map(entry => {
+        const marks = highlights.filter(({ peak }) => entry.date >= peak.start && entry.date <= peak.end)
+          .map(({ key, title }) => `<span class="timeline-key" data-peak="${key}" role="img" aria-label="${title}" title="${title}"></span>`).join('');
+        const people = peopleByEntry.get(entry.id);
+        const tags = people ? '<span class="timeline-friends-tags" role="group" aria-label="Participação no valor do lançamento">' +
+          [...people].sort(([person], [other]) => Number(other === 'Luana') - Number(person === 'Luana')).map(([person, amount]) =>
+            '<span class="timeline-friend' + (person === 'Luana' ? ' timeline-friend-luana' : '') + '">' + esc(person) +
+            (entry.amount > 0 ? ' <strong>' + participationPercent.format(amount / entry.amount) + '</strong>' : '') +
+            '</span>').join('') + '</span>' : '';
+        return `<li><time datetime="${esc(entry.date)}">${esc(shortDate(entry.date))}</time>
+          <span>${esc(entry.description)}${marks ? '<span class="timeline-keys">' + marks + '</span>' : ''}<small>${esc(entry.category)}</small>${tags}</span>
+          <strong>${F.format(entry.amount, entry.currency)}</strong></li>`;
+      }).join('');
+      details.innerHTML = `<p class="timeline-period-summary"><span>${entryCount(items.length)} · ${days} ${days === 1 ? 'data' : 'datas'} · ${esc(monthLabel(month))}</span><strong>${summaryAmounts(totals)}</strong></p>
+        ${friends ? `<p class="timeline-friends-summary"><strong>${friendCount(friends)}</strong> em ${entryCount(count)}</p>` : ''}
+        ${legend ? '<div class="timeline-peaks" role="group" aria-label="Picos do mês">' + legend + '</div>' : ''}
+        <ul id="financeTimelineEntries">${rows}</ul>`;
     }
-    picker.onchange = () => selectPeriod(picker.value);
+    picker.onchange = () => selectMonth(picker.value);
     content.querySelectorAll('[data-metric]').forEach((button) => {
       button.onclick = () => {
         timelineMetric = button.dataset.metric;
@@ -442,8 +549,8 @@ document.addEventListener('DOMContentLoaded', () => {
         content.querySelector('[aria-pressed="true"][data-metric]').focus({ preventScroll: true });
       };
     });
-    content.querySelectorAll('.timeline-dot').forEach((dot) => { dot.onclick = () => selectPeriod(dot.dataset.period); });
-    selectPeriod(periods.some(({ start }) => start === selectedTimelinePeriod) ? selectedTimelinePeriod : periods[0].start);
+    content.querySelectorAll('.timeline-dot').forEach((dot) => { dot.onclick = () => selectMonth(dot.dataset.month); });
+    selectMonth(months.some(({ month }) => month === selectedTimelineMonth) ? selectedTimelineMonth : months[0].month);
   }
   timeline.addEventListener('toggle', () => { if (timeline.open) renderTimeline(); });
 
@@ -574,9 +681,20 @@ document.addEventListener('DOMContentLoaded', () => {
   function renderPeople(totals) {
     const luana = totals.filter(p => p.person === 'Luana');
     const friends = totals.filter(p => p.person !== 'Luana');
-    const row = p => '<div class="finance-person-total"><span>'+esc(p.person)+'</span><strong>'+F.format(p.amount)+'</strong></div>';
+    const amounts = ({ amount, cad, estimated }) => {
+      const converted = !FinanceCad.isEnabled() ? '' : cad === null ? 'CAD indisponível' :
+        (estimated ? '≈ ' : '') + F.format(cad, 'CAD').replace('CA$', 'CAD');
+      return '<span class="finance-person-amounts">' + (converted ? '<small class="finance-person-cad">' + converted + '</small>' : '') +
+        '<strong>' + F.format(amount) + '</strong></span>';
+    };
+    const row = p => '<div class="finance-person-total"><span>' + esc(p.person) + '</span>' + amounts(p) + '</div>';
+    const subtotal = {
+      amount: friends.reduce((sum, p) => sum + p.amount, 0),
+      cad: friends.some(p => p.cad === null) ? null : friends.reduce((sum, p) => sum + (p.cad || 0), 0),
+      estimated: friends.some(p => p.estimated),
+    };
     $('financePeopleTotals').innerHTML = luana.map(row).join('') +
-      '<div class="finance-friends-total"><span>Amigas juntas</span><strong>'+F.format(friends.reduce((sum, p) => sum + p.amount, 0))+'</strong></div>' +
+      '<div class="finance-friends-total"><span>Amigas juntas</span>' + amounts(subtotal) + '</div>' +
       '<div class="finance-friends-list" aria-label="Detalhamento das amigas">'+friends.map(row).join('')+'</div>';
   }
 
@@ -584,7 +702,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const selectedPerson = $('financePerson').value;
     const roster = peopleRoster();
     const wishes = storedWishes();
-    const peopleTotals = FinancePeople.totals(state.entries, roster, (entry) => purchaseItemsFor(entry, roster, wishes));
+    const peopleTotals = FinancePeople.totals(state.entries, roster, (entry) => purchaseItemsFor(entry, roster, wishes),
+      FinanceCad.isEnabled() ? FinanceCad.allocateByPerson : undefined);
     const names = [...new Set([...FinancePeople.names(roster), ...peopleTotals.map(p => p.person)])];
     $('financePerson').replaceChildren(new Option('Todas as pessoas', ''), ...names.map(name => new Option(name, name)));
     $('financePerson').value = selectedPerson;
@@ -887,6 +1006,14 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!row) return;
     const button = event.target.closest('button');
     if (!button) return;
+    if (button.hasAttribute('data-purchase-toggle')) {
+      const detail = $(button.getAttribute('aria-controls'));
+      detail.hidden = !detail.hidden;
+      if (detail.hidden) openPurchaseDetails.delete(row.dataset.noteIds);
+      else openPurchaseDetails.add(row.dataset.noteIds);
+      button.setAttribute('aria-expanded', String(!detail.hidden));
+      return;
+    }
     try {
       if(button.hasAttribute('data-purchase-edit')){PurchaseEditor.open(state.entries.find(e=>e.id===button.dataset.purchaseEdit));return;}
       if(button.hasAttribute('data-note-edit')){const entry=state.entries.find(e=>e.id===button.dataset.noteEdit);if(entry.source==='wishlist'||entry.purchaseItems){PurchaseEditor.open(entry);return;}}

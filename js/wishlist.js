@@ -887,7 +887,39 @@ document.addEventListener('DOMContentLoaded', () => {
       foreign.delete('BRL');
       return [originalAmountLabels(foreign), estimateLabel({ cents: amounts.get('BRL'), missing })];
     };
-    const announcement = 'Seleção · estimativa: ' + labels(totals, missing).join(' · ');
+    const details = $('wishSelectionDetails');
+    details.hidden = !selecting;
+    const breakdown = $('wishSelectionPeople');
+    breakdown.replaceChildren();
+    let selectionLabel = '';
+    if (selecting) {
+      const count = countUnits(selected);
+      const stores = groupByStore(selected);
+      const unknown = stores.get('');
+      const storeCount = stores.size - Number(!!unknown);
+      selectionLabel = count + (count === 1 ? ' produto' : ' produtos') + ' · ' + storeCount + (storeCount === 1 ? ' loja' : ' lojas');
+      if (unknown) selectionLabel += ' · ' + countUnits(unknown.items) + ' sem loja';
+      $('wishSelectionCount').textContent = selectionLabel;
+      const registered = roster();
+      const groups = new Map();
+      for (const item of selected) {
+        const name = personLabel(personOf(item, registered));
+        const key = personKey(name);
+        if (!groups.has(key)) groups.set(key, { name, items: [] });
+        groups.get(key).items.push(item);
+      }
+      for (const { name, items } of groups.values()) {
+        const row = document.createElement('li');
+        const person = document.createElement('strong');
+        person.textContent = name;
+        const money = document.createElement('span');
+        const estimate = selectionEstimateAmounts(items, items);
+        money.textContent = labels(estimate.totals, estimate.missing).filter(Boolean).join(' · ');
+        row.append(person, money);
+        breakdown.append(row);
+      }
+    }
+    const announcement = ['Seleção · estimativa', selectionLabel, ...labels(totals, missing)].filter(Boolean).join(' · ');
     if (status.textContent !== announcement) status.textContent = announcement;
     total.parentElement.classList.toggle('is-selection', selecting);
     const counters = [{
