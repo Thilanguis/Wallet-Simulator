@@ -392,7 +392,9 @@ document.addEventListener('DOMContentLoaded', () => {
     const participation = new Map();
     for (const { month, items } of months) {
       const friends = new Set();
+      const friendsInBrl = new Set();
       let count = 0;
+      let amount = 0;
       for (const entry of items) {
         const products = purchaseItemsFor(entry, roster, wishes);
         const people = new Map();
@@ -404,11 +406,25 @@ document.addEventListener('DOMContentLoaded', () => {
         peopleByEntry.set(entry.id, people);
         count++;
         names.forEach(name => friends.add(name));
+        if (entry.currency === 'BRL') {
+          for (const name of names) {
+            amount += people.get(name);
+            friendsInBrl.add(name);
+          }
+        }
       }
-      participation.set(month, { friends: friends.size, count });
+      participation.set(month, { friends: friends.size, friendsInBrl: friendsInBrl.size, count, amount });
     }
     const byValue = timelineMetric === 'value';
     const measure = ({ items, totals }) => byValue ? totals.total : items.length;
+    const measureFriends = ({ month }) => {
+      const { amount, count } = participation.get(month);
+      return byValue ? amount : count;
+    };
+    const participants = (month) => {
+      const { friends, friendsInBrl } = participation.get(month);
+      return byValue ? friendsInBrl : friends;
+    };
     const currentMonth = monthNumber(today().slice(0, 7));
     const recent = months.filter(({ month }) => {
       const index = monthNumber(month);
@@ -424,30 +440,51 @@ document.addEventListener('DOMContentLoaded', () => {
     const x = (number) => first === last ? 50 : (number - first) / (last - first) * 100;
     const y = (count) => 100 - count / peak * 100;
     const coordinates = [];
+    const addCoordinate = (number, value) => coordinates.push({ x: x(number), y: y(value) });
     for (const [index, row] of ordered.entries()) {
       const number = monthNumber(row.month);
       const previous = index ? monthNumber(ordered[index - 1].month) : number;
       if (number - previous > 1) {
-        coordinates.push(`${x(previous + 1)},100`);
-        if (number - previous > 2) coordinates.push(`${x(number - 1)},100`);
+        addCoordinate(previous + 1, 0);
+        if (number - previous > 2) addCoordinate(number - 1, 0);
       }
-      coordinates.push(`${x(number)},${y(measure(row))}`);
+      addCoordinate(number, measure(row));
     }
+    const describeAmount = (value) => byValue ? F.format(value) : entryCount(value);
+    function pointDetails(row) {
+      const friends = participants(row.month);
+      const share = measureFriends(row);
+      const total = measure(row);
+      const percent = friends && total ? ' · ' + participationPercent.format(share / total) : '';
+      return {
+        month: monthLabel(row.month),
+        friends: friendCount(friends) + ' · ' + describeAmount(share) + percent,
+        luana: (byValue ? 'Luana' : 'Só Luana') + ' · ' + describeAmount(total - share),
+        total: 'Total · ' + describeAmount(total),
+      };
+    }
+    const byMonth = new Map(months.map(row => [row.month, row]));
+    const participationGuides = [];
     const dots = ordered.map((row) => {
-      const { month, items, totals } = row;
-      const friends = participation.get(month).friends;
-      const pointLabel = esc([monthLabel(month), byValue ? F.format(totals.total) : entryCount(items.length), friendCount(friends)].join(' · '));
-      return `<button type="button" class="timeline-dot${friends ? ' has-friends' : ''}" data-month="${esc(month)}"
-        style="--period-x:${x(monthNumber(month))}%;--period-y:${y(measure(row))}%"
-        aria-label="${pointLabel}" title="${pointLabel}" aria-pressed="false"></button>`;
-    }).join('');
-    const maxFriends = Math.max(0, ...[...participation.values()].map(({ friends }) => friends));
-    const friendBars = ordered.flatMap(({ month }) => {
-      const { friends } = participation.get(month);
-      if (!friends) return [];
-      return `<span class="timeline-friends-bar" data-friends-month="${esc(month)}"
-        style="--period-x:${x(monthNumber(month))}%;--friends-height:${friends / maxFriends * 100}%"
-        title="${esc(monthLabel(month) + ' · ' + friendCount(friends))}"></span>`;
+      const { month } = row;
+      const friends = participants(month);
+      const position = x(monthNumber(month));
+      const total = measure(row);
+      const share = measureFriends(row);
+      const both = friends > 0 && share === total;
+      if (friends) {
+        participationGuides.push(`<g class="timeline-share-guide" data-guide-month="${esc(month)}">
+          <path class="timeline-guide-luana" d="M${position} ${y(total)}V${y(share)}"/>
+          <path class="timeline-guide-friends" d="M${position} ${y(share)}V100"/>
+        </g>`);
+      }
+      const markers = [{ value: total, className: both ? 'timeline-dot-both' : 'timeline-dot-total' }];
+      if (friends && !both) markers.push({ value: share, className: 'timeline-dot-friends' });
+      const info = pointDetails(row);
+      const pointLabel = esc([info.month, info.friends, info.luana, info.total].join(' · '));
+      return markers.map(({ value, className }, index) => `<button type="button" class="timeline-dot ${className}" data-month="${esc(month)}"
+        style="--period-x:${position}%;--period-y:${y(value)}%" ${index ? 'tabindex="-1"' : ''}
+        aria-label="${pointLabel}" aria-pressed="false"></button>`).join('');
     }).join('');
     const axisMonths = [first];
     if (last > first) {
@@ -466,7 +503,10 @@ document.addEventListener('DOMContentLoaded', () => {
       if (!options.has(year)) options.set(year, []);
       options.get(year).push(`<option value="${esc(month)}">${esc(monthLabel(month))}</option>`);
     }
-    const series = coordinates.join(' ');
+    const area = first === last
+      ? [{ ...coordinates[0], x: 48 }, { ...coordinates[0], x: 52 }] : coordinates;
+    const series = area.map(point => `${point.x},${point.y}`).join(' ');
+
     const averageY = average === null ? null : y(average);
     const averageLabel = average === null ? '' : byValue
       ? F.format(Math.round(average))
@@ -479,37 +519,40 @@ document.addEventListener('DOMContentLoaded', () => {
       </div></div>
       <div class="timeline-chart"><div class="timeline-scale" aria-hidden="true"><span>${scale(peak)}</span><span>${scale(0)}</span></div>
       <div class="timeline-plot"><svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-        <defs><linearGradient id="financeTimelineFill" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#d0ad67" stop-opacity=".26"/><stop offset="1" stop-color="#d0ad67" stop-opacity="0"/></linearGradient></defs>
         <path class="timeline-grid" d="M0 0H100 M0 50H100 M0 100H100"/>
-        <polygon fill="url(#financeTimelineFill)" points="${x(first)},100 ${series} ${x(last)},100"/>
+        <polygon class="timeline-total-fill" points="${area[0].x},100 ${series} ${area.at(-1).x},100"/>
         ${averageY === null ? '' : `<rect class="timeline-average-band" x="0" y="${Math.max(0, Math.min(96, averageY - 2))}" width="100" height="4"/>
         <line class="timeline-average-line" x1="0" x2="100" y1="${averageY}" y2="${averageY}"/>`}
         <polyline class="timeline-line" points="${series}"/>
         <line class="timeline-cursor" x1="0" x2="0" y1="0" y2="100"/>
-      </svg>${dots}</div></div>
-      ${friendBars ? `<div class="timeline-friends-strip" aria-hidden="true">${friendBars}</div>` : ''}
+        ${participationGuides.join('')}
+      </svg>${dots}<div class="timeline-point-tooltip" hidden aria-hidden="true"></div></div></div>
       <div class="timeline-range">${ticks}</div>
-      ${friendBars ? '<p class="timeline-friends-key">Amigas por mês <span id="financeTimelineFriends"></span></p>' : ''}
+      ${participationGuides.length ? `<div class="timeline-legend"><span class="timeline-legend-total">Total do mês</span><span class="timeline-legend-friends">${byValue ? 'Parcela das amigas' : 'Lançamentos com amigas'}</span></div>` : ''}
       ${averageLabel ? '<p class="timeline-average-label">Média dos últimos 6 meses completos · ' + averageLabel + '</p>' : ''}
       <div class="timeline-selection"><label for="financeTimelineMonth">Mês em detalhe</label><select id="financeTimelineMonth">
         ${[...options].map(([year, choices]) => `<optgroup label="${esc(year)}">${choices.join('')}</optgroup>`).join('')}
       </select></div><div id="financeTimelineMonthDetails" class="timeline-period" aria-live="polite"></div>${notes}`;
     const picker = $('financeTimelineMonth');
     const details = $('financeTimelineMonthDetails');
+    const tooltip = content.querySelector('.timeline-point-tooltip');
+    const guides = content.querySelectorAll('.timeline-share-guide');
     function selectMonth(month) {
-      const { items, days, totals } = months.find((row) => row.month === month);
+      const { items, days, totals } = byMonth.get(month);
       selectedTimelineMonth = month;
       picker.value = month;
       const position = x(monthNumber(month));
       const cursor = content.querySelector('.timeline-cursor');
       cursor.setAttribute('x1', position);
       cursor.setAttribute('x2', position);
+      cursor.setAttribute('visibility', participants(month) ? 'hidden' : 'visible');
+      guides.forEach(guide => guide.classList.toggle('is-selected', guide.dataset.guideMonth === month));
       content.querySelectorAll('.timeline-dot').forEach((dot) => dot.setAttribute('aria-pressed', String(dot.dataset.month === month)));
 
-      const { friends, count } = participation.get(month);
-      content.querySelectorAll('.timeline-friends-bar').forEach(bar => bar.classList.toggle('is-selected', bar.dataset.friendsMonth === month));
-      const friendsKey = $('financeTimelineFriends');
-      if (friendsKey) friendsKey.textContent = friendCount(friends);
+      const { friends, friendsInBrl, count, amount } = participation.get(month);
+      const monthShare = byValue && friendsInBrl
+        ? ' · ' + F.format(amount) + (totals.total > 0 ? ' · ' + participationPercent.format(amount / totals.total) + ' dos gastos em reais' : '')
+        : '';
       const peaks = FinanceList.timelinePeaks(items);
       const highlights = [
         { key: 'count', title: 'Mais lançamentos em até 3 dias', peak: peaks.count },
@@ -537,11 +580,14 @@ document.addEventListener('DOMContentLoaded', () => {
           <strong>${F.format(entry.amount, entry.currency)}</strong></li>`;
       }).join('');
       details.innerHTML = `<p class="timeline-period-summary"><span>${entryCount(items.length)} · ${days} ${days === 1 ? 'data' : 'datas'} · ${esc(monthLabel(month))}</span><strong>${summaryAmounts(totals)}</strong></p>
-        ${friends ? `<p class="timeline-friends-summary"><strong>${friendCount(friends)}</strong> em ${entryCount(count)}</p>` : ''}
+        ${friends ? `<p class="timeline-friends-summary"><strong>${friendCount(friends)}</strong> em ${entryCount(count)}${monthShare}</p>` : ''}
         ${legend ? '<div class="timeline-peaks" role="group" aria-label="Picos do mês">' + legend + '</div>' : ''}
         <ul id="financeTimelineEntries">${rows}</ul>`;
     }
-    picker.onchange = () => selectMonth(picker.value);
+    picker.onchange = () => {
+      tooltip.hidden = true;
+      selectMonth(picker.value);
+    };
     content.querySelectorAll('[data-metric]').forEach((button) => {
       button.onclick = () => {
         timelineMetric = button.dataset.metric;
@@ -549,7 +595,26 @@ document.addEventListener('DOMContentLoaded', () => {
         content.querySelector('[aria-pressed="true"][data-metric]').focus({ preventScroll: true });
       };
     });
-    content.querySelectorAll('.timeline-dot').forEach((dot) => { dot.onclick = () => selectMonth(dot.dataset.month); });
+    for (const dot of content.querySelectorAll('.timeline-dot')) {
+      const month = dot.dataset.month;
+      const showPoint = () => {
+        const info = pointDetails(byMonth.get(month));
+        const position = dot.style.getPropertyValue('--period-y');
+        tooltip.style.setProperty('--tooltip-x', dot.style.getPropertyValue('--period-x'));
+        tooltip.style.setProperty('--tooltip-y', position);
+        tooltip.classList.toggle('below-point', parseFloat(position) < 50);
+        tooltip.innerHTML = `<strong>${esc(info.month)}</strong><span>${esc(info.friends)}</span>
+          <span>${esc(info.luana)}</span><span>${esc(info.total)}</span>`;
+        tooltip.hidden = false;
+      };
+      dot.onpointerenter = dot.onfocus = showPoint;
+      dot.onpointerleave = dot.onblur = () => { tooltip.hidden = true; };
+      dot.onkeydown = event => { if (event.key === 'Escape') tooltip.hidden = true; };
+      dot.onclick = () => {
+        selectMonth(month);
+        showPoint();
+      };
+    }
     selectMonth(months.some(({ month }) => month === selectedTimelineMonth) ? selectedTimelineMonth : months[0].month);
   }
   timeline.addEventListener('toggle', () => { if (timeline.open) renderTimeline(); });
