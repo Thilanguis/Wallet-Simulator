@@ -3,7 +3,12 @@
   if (typeof module === 'object') module.exports = api;
   else root.FinanceTools = api;
 })(typeof window === 'object' ? window : globalThis, function (F) {
-  const business = (entries) => JSON.stringify(entries.map(({ cadReference, ...entry }) => entry));
+  const business = (entries) => JSON.stringify(entries.map(({ cadReference, ...entry }) => {
+    if (cadReference?.kind === 'original') {
+      entry.cadReference = { amount: cadReference.amount, basisAmount: cadReference.basisAmount };
+    }
+    return entry;
+  }));
   function capture(before, after, wishesBefore, wishesAfter) {
     if (business(before.entries) === business(after.entries)) return null;
     return { before: structuredClone(before.entries), after: structuredClone(after.entries), wishesBefore, wishesAfter };
@@ -20,7 +25,16 @@
         next.audit.push({ id: crypto.randomUUID(), entryId: id, at, type: 'undo', ...(after.has(id) ? { before: after.get(id) } : {}), ...(before.has(id) ? { after: before.get(id) } : {}) });
       }
     if (!next.audit.some((a) => a.at === at && a.type === 'undo')) next.audit.push({ id: crypto.randomUUID(), at, type: 'undo-move' });
+    const currentById = new Map(current.entries.map(entry => [entry.id, entry]));
     next.entries = structuredClone(change.before);
+    for (const entry of next.entries) {
+      const latest = currentById.get(entry.id);
+      if (latest?.cadReference?.kind === 'estimated' && entry.cadReference?.kind !== 'original' &&
+          entry.amount === latest.amount && entry.date === latest.date && entry.currency === latest.currency &&
+          entry.status === latest.status && entry.source === latest.source) {
+        entry.cadReference = structuredClone(latest.cadReference);
+      }
+    }
     next.revision++;
     return { finance: F.validateState(next), wishlist: change.wishesBefore };
   }

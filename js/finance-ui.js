@@ -79,7 +79,7 @@ document.addEventListener('DOMContentLoaded', () => {
   let editing = null,
     proposed = null,
     receiptSuggestion = null,
-    previewRevision = null;
+    previewEntries = null;
   const draftKey = 'findom.notes-import-draft';
   const selectedFinance = new Set();
   const filterFields = ['financeSearch', 'financeFrom', 'financeTo', 'financeCategory', 'financePerson', 'financeStore', 'financeStatus'];
@@ -1344,8 +1344,9 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   $('previewImport').onclick = () => {
     try {
-      proposed = F.preview($('whatsappInput').value, state.entries, $('importDate').value);
-      previewRevision = state.revision;
+      const ledger = WalletStore.finance();
+      proposed = F.preview($('whatsappInput').value, ledger.entries, $('importDate').value);
+      previewEntries = importBaseline(ledger.entries);
       renderPreview();
       rememberDraft(true);
     } catch (error) {
@@ -1382,9 +1383,18 @@ document.addEventListener('DOMContentLoaded', () => {
     sessionStorage.removeItem(draftKey);
     $('whatsappInput').value = '';
   };
+  function importBaseline(entries) {
+    // Only fields used to identify duplicates and conflicting import slots.
+    return entries.map(entry => [
+      entry.id, entry.importKey, entry.importSlot, entry.category, entry.description,
+      entry.currency, entry.amount, entry.date, entry.status,
+    ]);
+  }
   $('confirmImport').onclick = async () => {
     try {
-      if (!proposed || previewRevision !== state.revision) throw new Error('Os registros mudaram. Analise a lista novamente antes de confirmar.');
+      const ledger = WalletStore.finance();
+      const baseline = previewEntries;
+      if (!proposed || !SharedMerge.equal(baseline, importBaseline(ledger.entries))) throw new Error('Os registros mudaram. Analise a lista novamente antes de confirmar.');
       const rows = proposed.rows.map((r, i) => {
         if (r.disposition !== 'new') return r;
         const container = $('importRows').querySelector(`[data-row="${i}"]`);
@@ -1395,13 +1405,13 @@ document.addEventListener('DOMContentLoaded', () => {
         F.validate(entry);
         return { ...r, entry };
       });
-      const ledger = state;
       const next = F.commitPreview(ledger, { rows }),
         count = next.entries.length - ledger.entries.length;
       if (!count) throw new Error('Nenhum item novo selecionado.');
       if (!(await AppDialog.confirm('Salvar ' + count + ' novos lançamentos? Itens repetidos/divergentes serão ignorados.'))) return;
-      if (!SharedMerge.equal(ledger, WalletStore.finance())) throw new Error('Os registros mudaram. Analise a lista novamente antes de confirmar.');
-      save(next);
+      const latest = WalletStore.finance();
+      if (!SharedMerge.equal(baseline, importBaseline(latest.entries))) throw new Error('Os registros mudaram. Analise a lista novamente antes de confirmar.');
+      save(F.commitPreview(latest, { rows }));
       proposed = null;
       $('importPreview').hidden = true;
       $('whatsappInput').value = '';
